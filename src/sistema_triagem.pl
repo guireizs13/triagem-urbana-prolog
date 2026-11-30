@@ -113,3 +113,187 @@ chamado(ch11, acumulo_lixo, loc05, diurno, 5).
 
 % ch12: Semaforo apagado em via arterial durante o dia (Alta).
 chamado(ch12, semaforo_apagado, loc04, diurno, 8).
+
+
+% ==============================================================================
+% 2. REGRAS AUXILIARES
+% ==============================================================================
+
+% Locais que precisam de maior atencao.
+ponto_critico(hospital).
+ponto_critico(escola).
+
+% Vias com maior movimento.
+via_movimentada(via_arterial).
+via_movimentada(via_coletora).
+
+% Turnos em que a falta de iluminacao oferece risco.
+afeta_noite(noturno).
+afeta_noite(diurno_noturno).
+
+
+% ==============================================================================
+% 3. REGRAS PRINCIPAIS DO SISTEMA
+% ==============================================================================
+
+% ------------------------------------------------------------------------------
+% REGRA 1: secretaria_responsavel(IdChamado, Secretaria)
+% Descobre qual secretaria deve atender o chamado com base no tipo de problema.
+% ------------------------------------------------------------------------------
+secretaria_responsavel(IdChamado, Secretaria) :-
+    chamado(IdChamado, Problema, _, _, _),
+    tipo_problema(Problema, Categoria, _, _),
+    atende_categoria(Secretaria, Categoria).
+
+
+% ------------------------------------------------------------------------------
+% REGRA 2: risco_seguranca_publica(IdChamado)
+% Verifica se o problema oferece risco a populacao, considerando:
+%   - Semaforo apagado ou curto eletrico;
+%   - Falta de iluminacao durante a noite;
+%   - Problemas proximos a hospitais ou escolas.
+% O once/1 evita repetir respostas quando existe mais de um risco.
+% ------------------------------------------------------------------------------
+risco_seguranca_publica(IdChamado) :-
+    chamado(IdChamado, Problema, IdLocal, Turno, _),
+    tipo_problema(Problema, Categoria, _, _),
+    local_urbano(IdLocal, _, _, Ponto),
+    once((
+        Problema = semaforo_apagado
+    ;   Problema = curto_rede_eletrica
+    ;   (Categoria = iluminacao, afeta_noite(Turno))
+    ;   ponto_critico(Ponto)
+    )).
+
+
+% ------------------------------------------------------------------------------
+% REGRA 3: alta_pressao_popular(IdChamado)
+% Identifica problemas com pelo menos 15 relatos em vias movimentadas.
+% ------------------------------------------------------------------------------
+alta_pressao_popular(IdChamado) :-
+    chamado(IdChamado, _, IdLocal, _, Relatos),
+    local_urbano(IdLocal, _, TipoVia, _),
+    via_movimentada(TipoVia),
+    Relatos >= 15.
+
+
+% ------------------------------------------------------------------------------
+% REGRAS AUXILIARES DE PRIORIDADE
+% Definem as condicoes para cada nivel de prioridade.
+% ------------------------------------------------------------------------------
+
+% Emergencia: problema grave perto de hospital ou escola.
+criterio_emergencia(IdChamado) :-
+    chamado(IdChamado, Problema, IdLocal, _, _),
+    tipo_problema(Problema, _, grave, _),
+    local_urbano(IdLocal, _, _, Ponto),
+    ponto_critico(Ponto).
+
+% Alta: problema grave, risco a seguranca ou muitos relatos.
+criterio_alta(IdChamado) :-
+    chamado(IdChamado, Problema, _, _, _),
+    tipo_problema(Problema, _, Severidade, _),
+    once((
+        Severidade = grave
+    ;   risco_seguranca_publica(IdChamado)
+    ;   alta_pressao_popular(IdChamado)
+    )).
+
+% Media: problema de gravidade moderada.
+criterio_media(IdChamado) :-
+    chamado(IdChamado, Problema, _, _, _),
+    tipo_problema(Problema, _, moderada, _).
+
+% Baixa: problema de gravidade leve.
+criterio_baixa(IdChamado) :-
+    chamado(IdChamado, Problema, _, _, _),
+    tipo_problema(Problema, _, leve, _).
+
+
+% ------------------------------------------------------------------------------
+% REGRA 4: prioridade_chamado(IdChamado, Prioridade)
+% Define uma unica prioridade para cada chamado, seguindo a ordem:
+% emergencia > alta > media > baixa.
+% O \+ impede que um chamado entre em mais de uma categoria.
+% ------------------------------------------------------------------------------
+prioridade_chamado(IdChamado, emergencia) :-
+    chamado(IdChamado, _, _, _, _),
+    criterio_emergencia(IdChamado).
+
+prioridade_chamado(IdChamado, alta) :-
+    chamado(IdChamado, _, _, _, _),
+    \+ criterio_emergencia(IdChamado),
+    criterio_alta(IdChamado).
+
+prioridade_chamado(IdChamado, media) :-
+    chamado(IdChamado, _, _, _, _),
+    \+ criterio_emergencia(IdChamado),
+    \+ criterio_alta(IdChamado),
+    criterio_media(IdChamado).
+
+prioridade_chamado(IdChamado, baixa) :-
+    chamado(IdChamado, _, _, _, _),
+    \+ criterio_emergencia(IdChamado),
+    \+ criterio_alta(IdChamado),
+    \+ criterio_media(IdChamado),
+    criterio_baixa(IdChamado).
+
+
+% ------------------------------------------------------------------------------
+% REGRA 5: atendimento_viavel(IdChamado)
+% Verifica se a secretaria tem equipe e dinheiro suficiente para o reparo.
+% ------------------------------------------------------------------------------
+atendimento_viavel(IdChamado) :-
+    chamado(IdChamado, Problema, _, _, _),
+    tipo_problema(Problema, _, _, Custo),
+    secretaria_responsavel(IdChamado, Secretaria),
+    secretaria(Secretaria, Orcamento, sim),
+    Orcamento >= Custo.
+
+
+% ------------------------------------------------------------------------------
+% REGRA 6: chamado_bloqueado(IdChamado, Motivo)
+% Mostra por que o chamado nao pode ser atendido.
+% Pode indicar falta de equipe, de orcamento ou dos dois.
+% ------------------------------------------------------------------------------
+chamado_bloqueado(IdChamado, sem_equipe) :-
+    chamado(IdChamado, _, _, _, _),
+    secretaria_responsavel(IdChamado, Secretaria),
+    secretaria(Secretaria, _, nao).
+
+chamado_bloqueado(IdChamado, orcamento_insuficiente) :-
+    chamado(IdChamado, Problema, _, _, _),
+    tipo_problema(Problema, _, _, Custo),
+    secretaria_responsavel(IdChamado, Secretaria),
+    secretaria(Secretaria, Orcamento, _),
+    Orcamento < Custo.
+
+
+% ------------------------------------------------------------------------------
+% REGRA 7: ordem_servico_imediata(IdChamado, Secretaria, Prioridade)
+% Seleciona chamados de emergencia ou alta prioridade que podem ser atendidos.
+% ------------------------------------------------------------------------------
+ordem_servico_imediata(IdChamado, Secretaria, Prioridade) :-
+    prioridade_chamado(IdChamado, Prioridade),
+    (Prioridade = emergencia ; Prioridade = alta),
+    atendimento_viavel(IdChamado),
+    secretaria_responsavel(IdChamado, Secretaria).
+
+
+% ------------------------------------------------------------------------------
+% REGRA 8: fila_despacho_ordenada(FilaOrdenada)
+% Organiza os chamados que podem ser atendidos, colocando as emergencias
+% primeiro e depois os de alta prioridade.
+% ------------------------------------------------------------------------------
+fila_despacho_ordenada(FilaOrdenada) :-
+    findall(
+        despacho(Id, Sec, emergencia),
+        ordem_servico_imediata(Id, Sec, emergencia),
+        Emergencias
+    ),
+    findall(
+        despacho(Id, Sec, alta),
+        ordem_servico_imediata(Id, Sec, alta),
+        Altas
+    ),
+    append(Emergencias, Altas, FilaOrdenada).
